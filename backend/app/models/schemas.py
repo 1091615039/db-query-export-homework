@@ -1,9 +1,9 @@
 """API request/response schemas with camelCase aliases."""
 
-from pydantic import BaseModel, Field
-from typing import Literal, Any
 from datetime import datetime
-from app.models.query import QuerySource
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
 
 
 # Database Connection Schemas
@@ -11,7 +11,11 @@ class DatabaseConnectionInput(BaseModel):
     """Input schema for creating/updating database connection."""
 
     url: str = Field(..., description="Database connection URL (PostgreSQL or MySQL)")
-    db_type: str | None = Field(default=None, alias="dbType", description="Database type (postgresql or mysql). Auto-detected from URL if not provided.")
+    db_type: str | None = Field(
+        default=None,
+        alias="dbType",
+        description="Database type (postgresql or mysql). Auto-detected from URL if omitted.",
+    )
     description: str | None = Field(default=None, max_length=200)
 
 
@@ -66,6 +70,15 @@ class QueryInput(BaseModel):
     """Input schema for SQL query execution."""
 
     sql: str = Field(..., min_length=1, description="SQL SELECT query to execute")
+
+
+class QueryExportInput(QueryInput):
+    """Input schema for executing and exporting a query in one request."""
+
+    format: Literal["csv", "json"] = Field(
+        ...,
+        description="Download format for the query result",
+    )
 
 
 class QueryColumn(BaseModel):

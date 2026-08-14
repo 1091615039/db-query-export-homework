@@ -8,13 +8,13 @@ import {
   Input,
   Space,
   Table,
-  message,
   Row,
   Col,
   Typography,
   Empty,
   Tabs,
-  Modal,
+  Alert,
+  App as AntdApp,
 } from "antd";
 import {
   PlayCircleOutlined,
@@ -29,18 +29,19 @@ import { MetadataTree } from "../components/MetadataTree";
 import { SqlEditor } from "../components/SqlEditor";
 import { DatabaseSidebar } from "../components/DatabaseSidebar";
 import { NaturalLanguageInput } from "../components/NaturalLanguageInput";
+import { QueryResult } from "../types/query";
+import {
+  createExportFilename,
+  downloadBlob,
+  downloadQueryResult,
+  ExportFormat,
+  filenameFromDisposition,
+} from "../services/export";
 
 const { Title, Text } = Typography;
 
-interface QueryResult {
-  columns: Array<{ name: string; dataType: string }>;
-  rows: Array<Record<string, any>>;
-  rowCount: number;
-  executionTimeMs: number;
-  sql: string;
-}
-
 export const Home: React.FC = () => {
+  const { message, modal } = AntdApp.useApp();
   const [selectedDatabase, setSelectedDatabase] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<DatabaseMetadata | null>(null);
   const [loading, setLoading] = useState(false);
@@ -51,6 +52,7 @@ export const Home: React.FC = () => {
   const [activeTab, setActiveTab] = useState<"manual" | "natural">("manual");
   const [generatingSql, setGeneratingSql] = useState(false);
   const [nlError, setNlError] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
 
   useEffect(() => {
     if (selectedDatabase) {
@@ -99,6 +101,45 @@ export const Home: React.FC = () => {
     }
   };
 
+  const handleExecuteAndExport = async (format: ExportFormat) => {
+    if (!selectedDatabase || !sql.trim()) {
+      message.warning("Please select a database and enter a SQL query");
+      return;
+    }
+
+    setExportingFormat(format);
+    try {
+      const response = await apiClient.post<Blob>(
+        `/api/v1/dbs/${selectedDatabase}/query/export`,
+        { sql: sql.trim(), format },
+        { responseType: "blob" }
+      );
+      const filename =
+        filenameFromDisposition(response.headers["content-disposition"]) ||
+        createExportFilename(selectedDatabase, format);
+      downloadBlob(response.data, filename);
+      const rowCount = response.headers["x-export-row-count"];
+      message.success(
+        `Query executed and ${rowCount || "all"} rows exported to ${format.toUpperCase()}`
+      );
+    } catch (error: any) {
+      let detail = "Query and export failed";
+      if (error.response?.data instanceof Blob) {
+        try {
+          const payload = JSON.parse(await error.response.data.text());
+          detail = payload.detail || detail;
+        } catch {
+          // Keep the friendly fallback when the server did not return JSON.
+        }
+      } else if (error.response?.data?.detail) {
+        detail = error.response.data.detail;
+      }
+      message.error(detail);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   const handleTableClick = (table: TableMetadata) => {
     setSql(`SELECT * FROM ${table.schemaName}.${table.name} LIMIT 100`);
   };
@@ -136,7 +177,7 @@ export const Home: React.FC = () => {
     }
   };
 
-  const handleExportCSV = () => {
+  const handleExport = (format: ExportFormat) => {
     if (!queryResult || queryResult.rows.length === 0) {
       message.warning("No data to export");
       return;
@@ -144,81 +185,21 @@ export const Home: React.FC = () => {
 
     // Warn if result is large
     if (queryResult.rows.length > 10000) {
-      Modal.confirm({
+      modal.confirm({
         title: "Large Dataset Warning",
         icon: <ExclamationCircleOutlined />,
         content: `You are about to export ${queryResult.rowCount.toLocaleString()} rows. This may take a while and consume memory. Continue?`,
-        onOk: () => exportToCSV(),
+        onOk: () => exportCurrentResult(format),
       });
     } else {
-      exportToCSV();
+      exportCurrentResult(format);
     }
   };
 
-  const exportToCSV = () => {
+  const exportCurrentResult = (format: ExportFormat) => {
     if (!queryResult) return;
-
-    // Generate CSV content
-    const headers = queryResult.columns.map((col) => col.name);
-    const csvRows = [headers.join(",")];
-
-    queryResult.rows.forEach((row) => {
-      const values = headers.map((header) => {
-        const value = row[header];
-        // Handle null/undefined
-        if (value === null || value === undefined) return "";
-        // Escape quotes and wrap in quotes if contains comma or quote
-        const stringValue = String(value);
-        if (stringValue.includes(",") || stringValue.includes('"') || stringValue.includes("\n")) {
-          return `"${stringValue.replace(/"/g, '""')}"`;
-        }
-        return stringValue;
-      });
-      csvRows.push(values.join(","));
-    });
-
-    const csvContent = csvRows.join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const link = document.createElement("a");
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, -5);
-    link.href = URL.createObjectURL(blob);
-    link.download = `${selectedDatabase}_${timestamp}.csv`;
-    link.click();
-    URL.revokeObjectURL(link.href);
-    message.success(`Exported ${queryResult.rowCount} rows to CSV`);
-  };
-
-  const handleExportJSON = () => {
-    if (!queryResult || queryResult.rows.length === 0) {
-      message.warning("No data to export");
-      return;
-    }
-
-    // Warn if result is large
-    if (queryResult.rows.length > 10000) {
-      Modal.confirm({
-        title: "Large Dataset Warning",
-        icon: <ExclamationCircleOutlined />,
-        content: `You are about to export ${queryResult.rowCount.toLocaleString()} rows. This may take a while and consume memory. Continue?`,
-        onOk: () => exportToJSON(),
-      });
-    } else {
-      exportToJSON();
-    }
-  };
-
-  const exportToJSON = () => {
-    if (!queryResult) return;
-
-    const jsonContent = JSON.stringify(queryResult.rows, null, 2);
-    const blob = new Blob([jsonContent], { type: "application/json;charset=utf-8;" });
-    const link = document.createElement("a");
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, -5);
-    link.href = URL.createObjectURL(blob);
-    link.download = `${selectedDatabase}_${timestamp}.json`;
-    link.click();
-    URL.revokeObjectURL(link.href);
-    message.success(`Exported ${queryResult.rowCount} rows to JSON`);
+    downloadQueryResult(queryResult, selectedDatabase || "query", format);
+    message.success(`Exported ${queryResult.rowCount} rows to ${format.toUpperCase()}`);
   };
 
   const tableColumns =
@@ -525,21 +506,36 @@ export const Home: React.FC = () => {
           }
           extra={
             activeTab === "manual" ? (
-              <Button
-                type="primary"
-                icon={<PlayCircleOutlined />}
-                onClick={handleExecuteQuery}
-                loading={executing}
-                size="large"
-                style={{
-                  height: 40,
-                  paddingLeft: 20,
-                  paddingRight: 20,
-                  fontWeight: 700,
-                }}
-              >
-                EXECUTE
-              </Button>
+              <Space size={8}>
+                <Button
+                  type="primary"
+                  icon={<PlayCircleOutlined />}
+                  onClick={handleExecuteQuery}
+                  loading={executing}
+                  size="large"
+                  style={{ height: 40, fontWeight: 700 }}
+                >
+                  EXECUTE
+                </Button>
+                <Button
+                  onClick={() => handleExecuteAndExport("csv")}
+                  loading={exportingFormat === "csv"}
+                  disabled={exportingFormat === "json"}
+                  size="large"
+                  style={{ height: 40, fontWeight: 700 }}
+                >
+                  RUN + CSV
+                </Button>
+                <Button
+                  onClick={() => handleExecuteAndExport("json")}
+                  loading={exportingFormat === "json"}
+                  disabled={exportingFormat === "csv"}
+                  size="large"
+                  style={{ height: 40, fontWeight: 700 }}
+                >
+                  RUN + JSON
+                </Button>
+              </Space>
             ) : null
           }
           style={{ borderWidth: 2, borderColor: "#000000", marginBottom: 16 }}
@@ -603,7 +599,23 @@ export const Home: React.FC = () => {
 
         {/* Query Results */}
         {queryResult && (
-          <Card
+          <Space direction="vertical" size={12} style={{ width: "100%" }}>
+            <Alert
+              type="success"
+              showIcon
+              message="Query complete. Export this result?"
+              description={
+                <Space>
+                  <Button size="small" onClick={() => handleExport("csv")}>
+                    DOWNLOAD CSV
+                  </Button>
+                  <Button size="small" onClick={() => handleExport("json")}>
+                    DOWNLOAD JSON
+                  </Button>
+                </Space>
+              }
+            />
+            <Card
             title={
               <Space>
                 <Text
@@ -626,14 +638,14 @@ export const Home: React.FC = () => {
               <Space size={8}>
                 <Button
                   size="small"
-                  onClick={handleExportCSV}
+                  onClick={() => handleExport("csv")}
                   style={{ fontSize: 12, fontWeight: 700 }}
                 >
                   EXPORT CSV
                 </Button>
                 <Button
                   size="small"
-                  onClick={handleExportJSON}
+                  onClick={() => handleExport("json")}
                   style={{ fontSize: 12, fontWeight: 700 }}
                 >
                   EXPORT JSON
@@ -645,7 +657,7 @@ export const Home: React.FC = () => {
             <Table
               columns={tableColumns}
               dataSource={queryResult.rows}
-              rowKey={(_record, index) => index?.toString() || "0"}
+              rowKey={(record) => String(record.id ?? JSON.stringify(record))}
               pagination={{
                 pageSize: 50,
                 showSizeChanger: true,
@@ -656,7 +668,8 @@ export const Home: React.FC = () => {
               size="middle"
               bordered
             />
-          </Card>
+            </Card>
+          </Space>
         )}
       </div>
     </div>
